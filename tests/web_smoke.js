@@ -1,3 +1,4 @@
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
@@ -46,6 +47,10 @@ const contentTypes = {
 
 const server = http.createServer((request, response) => {
   const requested = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
+  if (requested === "/favicon.ico") {
+    response.writeHead(204).end();
+    return;
+  }
   const relativePath = requested === "/" ? "index.html" : requested.slice(1);
   const filename = path.resolve(site, relativePath);
   if (filename !== site && !filename.startsWith(`${site}${path.sep}`)) {
@@ -66,26 +71,96 @@ const server = http.createServer((request, response) => {
   });
 });
 
+const storageName = "/jwpqt-persist";
+
+async function waitForStoredDocument(page, name, expected) {
+  const contents = await page.waitForFunction(async ({ storageName, name, expected }) => {
+    const database = await new Promise((resolve, reject) => {
+      const request = indexedDB.open(storageName);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      const matches = await new Promise((resolve, reject) => {
+        const request = database.transaction("FILE_DATA").objectStore("FILE_DATA").openCursor();
+        const files = [];
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (!cursor) {
+            resolve(files);
+            return;
+          }
+          if (cursor.key.includes("/browser-documents/") && cursor.key.endsWith(`/${name}`)) {
+            files.push(Array.from(cursor.value.contents));
+          }
+          cursor.continue();
+        };
+      });
+      if (matches.length !== 1) return false;
+      const [bytes] = matches;
+      return bytes.length === expected.length && bytes.every((byte, i) => byte === expected[i]);
+    } finally {
+      database.close();
+    }
+  }, { storageName, name, expected: Array.from(expected) }, { polling: 250, timeout: 20000 });
+  await contents.dispose();
+}
+
+async function upload(page, name, bytes) {
+  await page.keyboard.press("Control+O");
+  const picker = page.locator("#jwpqt-open-file");
+  await picker.waitFor({ state: "attached" });
+  await picker.setInputFiles({ name, mimeType: "text/plain", buffer: bytes });
+  await page.waitForTimeout(500);
+}
+
 async function main() {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   const browser = await chromium.launch({ headless: true });
-  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  const url = `http://127.0.0.1:${address.port}/`;
+  const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+  await context.addInitScript((storageName) => {
+    const mode = new URLSearchParams(location.search).get("storage");
+    if (mode === "no-locks") Object.defineProperty(navigator, "locks", { value: undefined });
+    const open = IDBFactory.prototype.open;
+    window.__jwpqtDatabaseOpens = 0;
+    IDBFactory.prototype.open = function (name, ...args) {
+      if (name === storageName) {
+        ++window.__jwpqtDatabaseOpens;
+        if (mode === "no-populate") throw new Error("Injected IndexedDB open failure");
+      }
+      return open.call(this, name, ...args);
+    };
+  }, storageName);
+  const page = await context.newPage();
   await page.emulateMedia({ colorScheme: "dark" });
   const errors = [];
-  page.on("console", (message) => {
-    if (message.type() === "error" && message.text() !== "unwind") {
-      errors.push(`console: ${message.text()}`);
-    }
-  });
-  page.on("pageerror", (error) => {
-    if (error.message !== "unwind") {
-      errors.push(`page: ${error.message}`);
-    }
-  });
+  const watchErrors = (tab) => {
+    tab.on("console", (message) => {
+      if (message.type() === "error" && message.text() !== "unwind") {
+        errors.push(`${tab.url()} console: ${message.text()}`);
+      }
+    });
+    tab.on("pageerror", (error) => {
+      if (error.message !== "unwind") {
+        errors.push(`${tab.url()} page: ${error.message}`);
+      }
+    });
+  };
+  watchErrors(page);
+  const openTab = async (suffix = "") => {
+    const tab = await context.newPage();
+    watchErrors(tab);
+    await tab.goto(url + suffix);
+    await tab.locator("canvas").first().waitFor({ state: "visible", timeout: 30000 });
+    return tab;
+  };
+  const databaseOpens = (tab) => tab.evaluate(() => window.__jwpqtDatabaseOpens);
 
   try {
-    await page.goto(`http://127.0.0.1:${address.port}/`, { waitUntil: "load" });
+    await page.goto(url, { waitUntil: "load" });
     const canvas = page.locator("canvas").first();
     await canvas.waitFor({ state: "visible", timeout: 30000 });
     await page.waitForTimeout(1000);
@@ -164,12 +239,12 @@ async function main() {
       throw new Error("Web canvas was destroyed while traversing the editor context menu");
     }
 
-    await page.keyboard.press("Control+O");
-    const picker = page.locator("#jwpqt-open-file");
-    await picker.waitFor({ state: "attached" });
     const original = Buffer.from("web smoke 日本\n", "utf8");
-    await picker.setInputFiles({ name: "web-smoke.txt", mimeType: "text/plain", buffer: original });
-    await page.waitForTimeout(500);
+    await upload(page, "web-smoke.txt", original);
+    await waitForStoredDocument(page, "web-smoke.txt", original);
+    const idle = await openTab();
+    assert.equal(await databaseOpens(idle), 0, "The second tab attempted to populate IDBFS");
+    await page.bringToFront();
 
     await page.keyboard.press("Control+End");
     for (const key of "konnichiha") {
@@ -210,9 +285,48 @@ async function main() {
     if (!actual.equals(expected)) {
       throw new Error(`Web round trip mismatch: ${actual.toString("utf8")}`);
     }
+    await waitForStoredDocument(page, "web-smoke.txt", expected);
+    const newDocument = Buffer.from("New document while the second tab was idle\n", "utf8");
+    await upload(page, "new-document.txt", newDocument);
+    await waitForStoredDocument(page, "new-document.txt", newDocument);
+    assert.equal(await databaseOpens(idle), 0, "The idle tab touched IDBFS after the owner's save");
+
+    await page.reload();
+    await canvas.waitFor({ state: "visible", timeout: 30000 });
+    assert.equal(await databaseOpens(page), 1, "Reload did not populate as the owner");
+    await page.mouse.click(300, 160);
+    const afterReload = Buffer.from("Saved after same-tab reload\n", "utf8");
+    await upload(page, "after-reload.txt", afterReload);
+    await waitForStoredDocument(page, "after-reload.txt", afterReload);
+    await waitForStoredDocument(page, "web-smoke.txt", expected);
+    await waitForStoredDocument(page, "new-document.txt", newDocument);
+    await page.close();
+
+    assert.equal(await databaseOpens(idle), 0, "The second tab promoted itself without a reload");
+    await idle.reload();
+    await idle.locator("canvas").first().waitFor({ state: "visible", timeout: 30000 });
+    assert.equal(await databaseOpens(idle), 1, "The second tab could not populate after handoff");
+    const afterHandoff = Buffer.from("Saved after lock handoff\n", "utf8");
+    await idle.bringToFront();
+    await idle.mouse.click(300, 160);
+    await upload(idle, "after-handoff.txt", afterHandoff);
+    await waitForStoredDocument(idle, "after-handoff.txt", afterHandoff);
+    await waitForStoredDocument(idle, "web-smoke.txt", expected);
+    await waitForStoredDocument(idle, "new-document.txt", newDocument);
+    await waitForStoredDocument(idle, "after-reload.txt", afterReload);
+    await idle.close();
+
+    const noLocks = await openTab("?storage=no-locks");
+    assert.equal(await databaseOpens(noLocks), 0, "Missing Web Locks must prevent IDBFS access");
+    await noLocks.close();
+    const noPopulate = await openTab("?storage=no-populate");
+    assert.equal(await databaseOpens(noPopulate), 1, "Expected one failed populate attempt");
+    await noPopulate.waitForTimeout(6000);
+    assert.equal(await databaseOpens(noPopulate), 1, "Failed populate must not enable outbound sync");
     if (errors.length !== 0) {
       throw new Error(`Web console errors: ${JSON.stringify(errors)}`);
     }
+    console.log("Web smoke passed: exact download, idle second tab, new and edited documents, reload, handoff, and unavailable storage");
   } finally {
     await browser.close();
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));

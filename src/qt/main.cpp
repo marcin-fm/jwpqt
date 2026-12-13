@@ -11,6 +11,7 @@
 #include <QFile>
 #include <QFont>
 #include <QFontDatabase>
+#include <QLabel>
 #include <QStatusBar>
 #include <emscripten.h>
 #endif
@@ -24,42 +25,73 @@
 #include "vector_artwork.h"
 
 #ifdef Q_OS_WASM
+enum class WebStorageStatus { kReady, kBusy, kUnavailable };
+
 EM_ASYNC_JS(int, jwpqt_populate_web_storage, (), {
   try {
-    const root = '/jwpqt-persist';
-    if (!FS.analyzePath(root).exists) FS.mkdir(root);
-    if (!Module.jwpqtStorageMounted) {
-      FS.mount(IDBFS, {}, root);
-      Module.jwpqtStorageMounted = true;
-    }
-    return await new Promise((resolve) => {
-      FS.syncfs(true, (error) => {
-        if (!error) {
-          FS.mkdirTree(root + '/config');
-          FS.mkdirTree(root + '/data');
-        }
-        resolve(error ? 1 : 0);
-      });
+    const locks = navigator.locks;
+    if (!locks || typeof locks.request !== 'function') return 2;
+    const acquired = await new Promise((resolve, reject) => {
+      locks.request('jwpqt-idbfs:/jwpqt-persist', { ifAvailable: true }, (lock) => {
+        resolve(Boolean(lock));
+        // Keep ownership even when hidden or cached for back/forward navigation.
+        // The browser releases it when it destroys the document.
+        if (lock) return new Promise(() => {});
+      }).catch(reject);
     });
+    if (!acquired) return 1;
+
+    const root = '/jwpqt-persist';
+    FS.mkdir(root);
+    FS.mount(IDBFS, {}, root);
+    // IDBFS can leave an IndexedDB open request waiting indefinitely if an
+    // upgrade is blocked. A late callback must never enable persistence.
+    let timeout;
+    try {
+      await new Promise((resolve, reject) => {
+        timeout = setTimeout(() => reject(new Error('IndexedDB open or populate timed out')), 15000);
+        FS.syncfs(true, (error) => error ? reject(error) : resolve());
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
+    FS.mkdirTree(root + '/config');
+    FS.mkdirTree(root + '/data');
+    Module.jwpqtStorageReady = true;
+    return 0;
   } catch (error) {
-    console.error('JWPqt browser storage:', error);
-    return 1;
+    console.warn('JWPqt browser storage:', error);
+    return 2;
   }
 });
 
 EM_JS(void, jwpqt_schedule_web_storage_sync, (), {
-  if (!Module.jwpqtStorageMounted) return;
+  if (!Module.jwpqtStorageReady) return;
   Module.jwpqtStorageSyncQueued = true;
   if (Module.jwpqtStorageSyncInFlight) return;
 
+  const failed = (error) => {
+    // IDBFS can report an error before its transaction finishes. Do not start
+    // another sync against a potentially incomplete write.
+    Module.jwpqtStorageReady = false;
+    Module.jwpqtStorageSyncInFlight = false;
+    console.error('JWPqt browser storage:', error);
+  };
   const sync = () => {
     Module.jwpqtStorageSyncQueued = false;
     Module.jwpqtStorageSyncInFlight = true;
-    FS.syncfs(false, (error) => {
-      Module.jwpqtStorageSyncInFlight = false;
-      if (error) console.error('JWPqt browser storage:', error);
-      if (Module.jwpqtStorageSyncQueued) sync();
-    });
+    try {
+      FS.syncfs(false, (error) => {
+        if (error) {
+          failed(error);
+          return;
+        }
+        Module.jwpqtStorageSyncInFlight = false;
+        if (Module.jwpqtStorageSyncQueued) sync();
+      });
+    } catch (error) {
+      failed(error);
+    }
   };
   sync();
 });
@@ -103,9 +135,15 @@ QString configured_or_packaged(const QDir& config, const QString& packaged,
 
 int main(int argc, char* argv[]) {
 #ifdef Q_OS_WASM
-  qputenv("XDG_CONFIG_HOME", QByteArrayLiteral("/jwpqt-persist/config"));
-  qputenv("XDG_DATA_HOME", QByteArrayLiteral("/jwpqt-persist/data"));
-  const bool web_storage_available = jwpqt_populate_web_storage() == 0;
+  const auto web_storage = static_cast<WebStorageStatus>(jwpqt_populate_web_storage());
+  const bool web_storage_available = web_storage == WebStorageStatus::kReady;
+  // Even a partially populated mount is never visible to the volatile app.
+  qputenv("XDG_CONFIG_HOME", web_storage_available
+                                ? QByteArrayLiteral("/jwpqt-persist/config")
+                                : QByteArrayLiteral("/jwpqt-volatile/config"));
+  qputenv("XDG_DATA_HOME", web_storage_available
+                              ? QByteArrayLiteral("/jwpqt-persist/data")
+                              : QByteArrayLiteral("/jwpqt-volatile/data"));
 #endif
   QApplication application(argc, argv);
   QCoreApplication::setApplicationName(QStringLiteral("jwpqt"));
@@ -205,9 +243,14 @@ int main(int argc, char* argv[]) {
   jwpqt::qt::MainWindow window;
 #ifdef Q_OS_WASM
   if (!web_storage_available) {
-    window.statusBar()->showMessage(
-        QObject::tr("Browser storage is unavailable; settings and documents are temporary"),
-        8000);
+    const QString warning = web_storage == WebStorageStatus::kBusy
+        ? QObject::tr("Another JWPqt tab is using browser storage. Download your work "
+                      "before reloading this tab after the other tab closes.")
+        : QObject::tr("Browser storage is unavailable. Download your work before "
+                      "closing or reloading this tab.");
+    auto* label = new QLabel(QObject::tr("Temporary mode: %1").arg(warning));
+    label->setWordWrap(true);
+    window.statusBar()->insertPermanentWidget(0, label, 1);
   }
 #endif
   const jwpqt::qt::OpenMode interaction_mode =
@@ -304,15 +347,17 @@ int main(int argc, char* argv[]) {
   window.load_previous_session(config.filePath(QStringLiteral("last-session.jpr")), !parser.isSet(resource_report_option));
   if (!window.session_warning().isEmpty()) QTextStream(stderr) << window.session_warning() << '\n';
 #ifdef Q_OS_WASM
-  const auto persist_web_state = [&window] {
-    if (window.application_settings().reload_previous_files)
-      (void)window.save_previous_session();
-    jwpqt_schedule_web_storage_sync();
-  };
-  QObject::connect(&web_storage_timer, &QTimer::timeout, persist_web_state);
-  web_storage_timer.start(5000);
-  QObject::connect(&application, &QCoreApplication::aboutToQuit,
-                   persist_web_state);
+  if (web_storage_available) {
+    const auto persist_web_state = [&window] {
+      if (window.application_settings().reload_previous_files)
+        (void)window.save_previous_session();
+      jwpqt_schedule_web_storage_sync();
+    };
+    QObject::connect(&web_storage_timer, &QTimer::timeout, persist_web_state);
+    web_storage_timer.start(5000);
+    QObject::connect(&application, &QCoreApplication::aboutToQuit,
+                     persist_web_state);
+  }
 #endif
   bool opened_argument = false;
   for (const QString& path : positional_arguments) {

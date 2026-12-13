@@ -19,7 +19,11 @@ In the Web port, Open uses the browser file picker and stages one uploaded file
 in the application's persistent browser storage before running the same bounded
 format detection. Save and Save As atomically update that working copy and then
 download the exact encoded bytes. The browser profile persists through IndexedDB;
-clearing site data removes those working copies and settings. Browser JPR Open
+clearing site data removes those working copies and settings. Only one tab per
+browser profile can use this storage at a time. If the editor shows Temporary
+mode, download anything you want to keep. After closing the tab that owns
+storage, reload the temporary tab to use the stored files and settings.
+Browser JPR Open
 and Save are disabled because an uploaded project cannot retain stable access to
 all referenced local files. Upload and download are each limited to 64 MiB.
 
