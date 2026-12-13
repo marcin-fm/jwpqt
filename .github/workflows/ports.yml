@@ -31,7 +31,7 @@ jobs:
             tests: "OFF"
             artifact: windows
           - name: macOS
-            os: macos-14
+            os: macos-15
             qt_arch: clang_64
             tests: "OFF"
             artifact: macos
