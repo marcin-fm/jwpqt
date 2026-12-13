@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 env:
-  JWPQT_RELEASE_VERSION: "2.04"
+  JWPQT_RELEASE_VERSION: "2.05"
 
 jobs:
   desktop:

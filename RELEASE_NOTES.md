@@ -1,20 +1,23 @@
-# JWPqt 2.04
+# JWPqt 2.05
 
-Release date: 2026-09-13
+Release date: 2026-12-13
 
-JWPqt 2.04 contains the complete native application and help parity
+JWPqt 2.05 contains the complete native application and help parity
 with JWPxp 1.67. It preserves JWP/JCE compatibility boundaries while replacing
 the Win32 application layer with portable C++ and native Qt implementations for
 Linux, Windows, macOS, and WebAssembly.
 
-## Changes Since 2.03
+## Changes Since 2.04
 
-- Let only the Bushu stroke-heading cells expand to their measured platform-font
-  width when a readable label cannot fit the compact 26-pixel radical cell. The
-  grid remains scroll-free while two-digit headings stay unclipped.
-- Made the unsaved WNN/EDICT exit regression independent of Windows' pending
-  last-window-closed event. The test still exercises real Save, Discard, and
-  Cancel prompts and verifies their persistent effects.
+- Prevented an idle Web tab from reverting or deleting newer browser-only
+  documents and settings. Only one tab has access to persistent browser
+  storage at a time. Other tabs can edit and download files in Temporary mode.
+  Close the tab that owns storage, then reload to pick up the latest saved
+  state. If browser storage is unavailable, download your work before leaving
+  the tab.
+- Close any tabs still running 2.04 or earlier before opening 2.05; those
+  versions do not participate in the storage lock. Finished downloads on your
+  device are unaffected.
 
 ## Highlights
 
@@ -36,11 +39,11 @@ Linux, Windows, macOS, and WebAssembly.
 
 ## Packages
 
-- Linux: `jwpqt-2.04-Linux-<architecture>-noncommercial-data.tar.gz`
-- Windows: `jwpqt-2.04-Windows-<architecture>-noncommercial-data.zip`
-- macOS: `jwpqt-2.04-Darwin-<architecture>-noncommercial-data.dmg`
-- WebAssembly: `JWPqt-2.04-WebAssembly-Noncommercial-Data.tar.gz`
-- Corresponding source: `jwpqt-2.04-Source-Noncommercial-Data.tar.gz`
+- Linux: `jwpqt-2.05-Linux-<architecture>-noncommercial-data.tar.gz`
+- Windows: `jwpqt-2.05-Windows-<architecture>-noncommercial-data.zip`
+- macOS: `jwpqt-2.05-Darwin-<architecture>-noncommercial-data.dmg`
+- WebAssembly: `JWPqt-2.05-WebAssembly-Noncommercial-Data.tar.gz`
+- Corresponding source: `jwpqt-2.05-Source-Noncommercial-Data.tar.gz`
 
 The normal packages include the original JWPce/JWPxp EDICT, ENAMDICT,
 KANJIDIC-derived, radical, stroke, and related lookup payloads as separate,
@@ -61,7 +64,7 @@ must not be sold or relicensed as GPL. Configure with
   lookup data. Partial or corrupt explicit overrides fail rather than silently
   mixing unrelated resources.
 - The complete recovered JWPce/JWPxp source lineage is preserved by the release
-  tags through `jwpxp-1.67`; native 2.04 development follows that history.
+  tags through `jwpxp-1.67`; native 2.05 development follows that history.
 
 ## Platform Notes
 

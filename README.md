@@ -4,7 +4,7 @@ jwpqt is a native Qt 6 port of JWPxp for Linux, Windows, macOS, and WebAssembly.
 It continues the recovered JWPce/JWPxp release history while replacing the
 Win32 application layer with portable core code and a Qt application layer.
 
-Current release: **2.04**. See [`RELEASE_NOTES.md`](RELEASE_NOTES.md) for
+Current release: **2.05**. See [`RELEASE_NOTES.md`](RELEASE_NOTES.md) for
 package names, compatibility notes, platform limitations, and verification.
 
 The native port covers the recovered JWPxp 1.67 desktop command, dialog,
@@ -61,7 +61,9 @@ Qt WebAssembly package and Emscripten 3.1.56.
 
 The Web port keeps the same Qt interface. Open uploads one local document and
 Save downloads the encoded result; browser-owned working copies, preferences,
-and optional named-session references persist in IndexedDB. JPR workspaces and
+and optional named-session references persist in IndexedDB. One tab at a time
+can use persistent storage; a tab in Temporary mode can still download files.
+JPR workspaces and
 printing are unavailable in a browser because browser uploads do not provide a
 stable referenced-files workspace and Qt WebAssembly has no PrintSupport. The
 Web build embeds Noto Sans JP for Japanese canvas text and includes its OFL.
